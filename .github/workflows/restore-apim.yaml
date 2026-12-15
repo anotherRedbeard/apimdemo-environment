@@ -1,0 +1,62 @@
+name: Restore APIM from saved artifacts
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: apim-recovery-dev
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP_NAME: ${{ vars.AZURE_RG_NAME }}
+      API_MANAGEMENT_SERVICE_NAME: ${{ vars.APIM_SERVICE_NAME }}
+      APPINSIGHTS_LOGGER_KEY: ${{ secrets.APPINSIGHTS_LOGGER_KEY }}
+      B2C_AUDIENCE: ${{ secrets.B2C_AUDIENCE }}
+      B2C_TENANT_ID: ${{ secrets.B2C_TENANT_ID }}
+      ALLOWED_IP_ADDRESS: ${{ secrets.ALLOWED_IP_ADDRESS }}
+      AZURE_OPENAI_KEY: ${{ secrets.AZURE_OPENAI_KEY }}
+      ENTRAID_BACKEND_AUDIENCE: ${{ secrets.ENTRAID_BACKEND_AUDIENCE }}
+      ENTRAID_TENANT: ${{ secrets.ENTRAID_TEANANT }}
+      ENTRAID_TENANT_GROUP_ALLCOMPANY_ID: ${{ secrets.ENTRAID_TEANANT_GROUP_ALLCOMPANY_ID }}
+      FRONT_DOOR_ID: ${{ secrets.FRONT_DOOR_ID }}
+      RECOVERY_NAMED_VALUES_JSON: ${{ secrets.APIM_RECOVERY_NAMED_VALUES_JSON }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate to Azure using federation
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.APIM_RECOVERY_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Test recovery preparation
+        run: python3 -m unittest discover -s scripts/recovery -p 'test_*.py'
+      - name: Check recovery prerequisites without publishing
+        if: inputs.dry_run
+        run: python3 scripts/recovery/publish.py --dry-run
+      - name: Download the configured APIOps publisher
+        if: ${{ !inputs.dry_run }}
+        env:
+          APIOPS_VERSION: ${{ vars.APIOPS_VERSION }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            "https://github.com/Azure/apiops/releases/download/${APIOPS_VERSION}/publisher-linux-x64.zip" \
+            --output "$RUNNER_TEMP/publisher.zip"
+          unzip -q "$RUNNER_TEMP/publisher.zip" -d "$RUNNER_TEMP/publisher"
+          chmod +x "$RUNNER_TEMP/publisher/publisher"
+      - name: Restore all available saved artifacts
+        if: ${{ !inputs.dry_run }}
+        run: python3 scripts/recovery/publish.py --publisher "$RUNNER_TEMP/publisher/publisher"

@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Prepare an isolated APIOps recovery copy without modifying saved artifacts."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+SECRET_SOURCES = {
+    "655686af217d201b1c89ecc2": "APPINSIGHTS_LOGGER_KEY",
+    "aadb2c-audience": "B2C_AUDIENCE",
+    "aadb2c-tenant-id": "B2C_TENANT_ID",
+    "allowed-ip-address": "ALLOWED_IP_ADDRESS",
+    "AzureOpenAIKey": "AZURE_OPENAI_KEY",
+    "entraid-backend-audience": "ENTRAID_BACKEND_AUDIENCE",
+    "entraid-tenant": "ENTRAID_TENANT",
+    "entraid-tenant-group-allCompany-id": "ENTRAID_TENANT_GROUP_ALLCOMPANY_ID",
+    "FrontDoorId": "FRONT_DOOR_ID",
+}
+
+
+def read_json(path):
+    return json.loads(path.read_text())
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, indent=2) + "\n")
+    path.chmod(0o600)
+
+
+def active_policy(text):
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+
+
+def named_references(text):
+    return set(re.findall(r"\{\{([^{}]+)\}\}", text))
+
+
+def prepare(source, destination, values):
+    shutil.copytree(source, destination)
+    report = {"omittedNamedValues": [], "detachedSubscriptions": [], "changes": []}
+    available_names = set()
+    extra_values = json.loads(values.get("RECOVERY_NAMED_VALUES_JSON") or "{}")
+
+    for path in (destination / "named values").glob("*/namedValueInformation.json"):
+        data = read_json(path)
+        properties = data["properties"]
+        name = path.parent.name
+        value = extra_values.get(name, values.get(SECRET_SOURCES.get(name, "")))
+        if name == "66672b71463461136c78195a":
+            value = "SystemAssigned"
+        if value:
+            properties.pop("keyVault", None)
+            properties["value"] = value
+        if properties.get("secret") and not properties.get("value") and not properties.get("keyVault"):
+            report["omittedNamedValues"].append(name)
+            path.unlink()
+            continue
+        available_names.add(properties["displayName"])
+        write_json(path, data)
+
+    # Exported credentials sometimes reference the named-value ID instead of its display name.
+    logger = destination / "loggers/EventHubLogger1/loggerInformation.json"
+    if logger.exists():
+        data = read_json(logger)
+        data["properties"]["credentials"]["identityClientId"] = "SystemAssigned"
+        write_json(logger, data)
+
+    missing = {}
+    for path in destination.rglob("*.xml"):
+        refs = named_references(active_policy(path.read_text())) - available_names
+        if refs:
+            missing[str(path.relative_to(destination))] = sorted(refs)
+
+    # Unrecoverable, unused Function backends must not prevent restoring unrelated APIs.
+    for path in (destination / "backends").glob("*/backendInformation.json"):
+        data = read_json(path)
+        refs = named_references(json.dumps(data)) - available_names
+        if refs:
+            name = path.parent.name
+            used = any(
+                re.search(r'backend-id="' + re.escape(name) + r'"', active_policy(p.read_text()))
+                for p in destination.rglob("*.xml")
+            )
+            if used:
+                missing[str(path.relative_to(destination))] = sorted(refs)
+            else:
+                path.unlink()
+                report["changes"].append("Omitted backend with missing credentials: " + name)
+
+    if missing:
+        raise ValueError("Missing named-value dependencies: " + json.dumps(missing, sort_keys=True))
+
+    for path in (destination / "subscriptions").glob("*/subscriptionInformation.json"):
+        data = read_json(path)
+        if data["properties"].pop("ownerId", None):
+            report["detachedSubscriptions"].append(path.parent.name)
+        write_json(path, data)
+
+    # These overrides contain stale service names in the original environment configuration.
+    service_id = (
+        f"/subscriptions/{values['AZURE_SUBSCRIPTION_ID']}"
+        f"/resourceGroups/{values['AZURE_RESOURCE_GROUP_NAME']}"
+        f"/providers/Microsoft.ApiManagement/service/{values['API_MANAGEMENT_SERVICE_NAME']}"
+    )
+    for path in destination.rglob("*Information.json"):
+        data = read_json(path)
+        properties = data.get("properties", {})
+        if properties.get("loggerId"):
+            properties["loggerId"] = service_id + "/loggers/" + properties["loggerId"].rsplit("/", 1)[-1]
+            write_json(path, data)
+
+    group = destination / "groups/65b3d62ffc4d0a201b6ecb9c/groupInformation.json"
+    if group.exists():
+        tenant = values.get("ENTRAID_TENANT", "")
+        group_id = values.get("ENTRAID_TENANT_GROUP_ALLCOMPANY_ID", "")
+        if not tenant or not group_id:
+            raise ValueError("External group restoration requires tenant and group configuration.")
+        data = read_json(group)
+        data["properties"]["externalId"] = (
+            group_id if group_id.startswith("aad://") else f"aad://{tenant}/groups/{group_id}"
+        )
+        write_json(group, data)
+
+    # This OAuth test-console server was not exported. Gateway policies are left unchanged.
+    for path in (destination / "apis").glob("*/apiInformation.json"):
+        data = read_json(path)
+        auth = data["properties"].get("authenticationSettings", {})
+        if auth.get("oAuth2", {}).get("authorizationServerId") == "aadb2c-oauth-ping":
+            auth.pop("oAuth2")
+            write_json(path, data)
+            report["changes"].append("Deferred missing B2C OAuth test-console configuration: " + path.parent.name)
+
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--publisher")
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    if not args.dry_run and not args.publisher:
+        parser.error("--publisher is required unless --dry-run is selected")
+
+    source = Path(__file__).resolve().parents[2] / "apimartifacts"
+    with tempfile.TemporaryDirectory(prefix="apim-recovery-") as directory:
+        destination = Path(directory) / "apimartifacts"
+        report = prepare(source, destination, os.environ)
+        print(json.dumps(report, indent=2), flush=True)
+        if args.dry_run:
+            print("Recovery preparation passed; no APIM configuration was changed.")
+            return
+        environment = os.environ.copy()
+        environment["API_MANAGEMENT_SERVICE_OUTPUT_FOLDER_PATH"] = str(destination)
+        environment["ARM_API_VERSION"] = "2024-05-01"
+        environment["Logging__LogLevel__Default"] = "Information"
+        for key in ("COMMIT_ID", "CONFIGURATION_YAML_PATH", "AZURE_CLIENT_SECRET"):
+            environment.pop(key, None)
+        token = subprocess.run(
+            ["az", "account", "get-access-token", "--resource", "https://management.azure.com/",
+             "--query", "accessToken", "-o", "tsv"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        environment["AZURE_BEARER_TOKEN"] = token
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print("::add-mask::" + token, flush=True)
+        subprocess.run([str(Path(args.publisher).resolve())], env=environment, check=True)
+
+
+if __name__ == "__main__":
+    main()

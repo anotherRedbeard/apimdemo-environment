@@ -18,10 +18,15 @@ on:
         options:
           - "publish-artifacts-in-last-commit"
           - "publish-all-artifacts-in-repo"
+          - "restore-from-repo"
+      RECOVERY_DRY_RUN:
+        description: 'For restore-from-repo: validate recovery configuration without publishing'
+        type: boolean
+        default: true
 
 jobs:
   check-merge:
-    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo'
+    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo' && github.event.inputs.COMMIT_ID_CHOICE != 'restore-from-repo'
     runs-on: ubuntu-latest
     steps:
       - name: Check if PR is merged
@@ -33,7 +38,7 @@ jobs:
           fi
 
   check-branch:
-    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo'
+    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo' && github.event.inputs.COMMIT_ID_CHOICE != 'restore-from-repo'
     needs: check-merge
     runs-on: ubuntu-latest
     steps:
@@ -46,7 +51,7 @@ jobs:
           fi
 
   get-commit:
-    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo'
+    if: github.event.inputs.COMMIT_ID_CHOICE != 'publish-all-artifacts-in-repo' && github.event.inputs.COMMIT_ID_CHOICE != 'restore-from-repo'
     needs: check-branch
     runs-on: ubuntu-latest
     steps:
@@ -77,4 +82,14 @@ jobs:
       API_MANAGEMENT_ENVIRONMENT: dev # change this to match the dev environment created in settings
       API_MANAGEMENT_SERVICE_OUTPUT_FOLDER_PATH: apimartifacts # change this to the artifacts folder
       CONFIGURATION_YAML_PATH: configuration.dev.yaml # change this to the configuration file
+    secrets: inherit
+
+  Restore-APIM-From-Repo:
+    if: github.event_name == 'workflow_dispatch' && inputs.COMMIT_ID_CHOICE == 'restore-from-repo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/restore-apim.yaml
+    with:
+      dry_run: ${{ inputs.RECOVERY_DRY_RUN }}
     secrets: inherit
