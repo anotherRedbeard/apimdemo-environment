@@ -36,6 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate to Azure using federation
+        if: ${{ !inputs.dry_run }}
         uses: azure/login@v2
         with:
           client-id: ${{ vars.APIM_RECOVERY_CLIENT_ID }}
