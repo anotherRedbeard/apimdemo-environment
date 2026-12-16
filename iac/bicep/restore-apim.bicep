@@ -145,6 +145,13 @@ resource metricsPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' =
   }
 }
 
+module runtimeAccess './restore-apim-runtime-access.bicep' = {
+  name: 'restoreApimRuntimeAccess'
+  params: {
+    principalId: service.identity.principalId
+  }
+}
+
 // This identity is separate from APIM's runtime identity and cannot administer other services.
 resource recoveryIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
   name: '${apimName}-recovery'
