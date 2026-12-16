@@ -76,6 +76,15 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "prepared" / product).read_text())["properties"]["subscriptionsLimit"], 2)
         self.assertEqual(json.loads((self.source / product).read_text())["properties"]["subscriptionsLimit"], 1)
 
+    def test_defers_unmappable_wsdl_policy_without_deleting_original(self):
+        self.add("apis/soap/specification.wsdl", "<definitions />")
+        policy = "apis/soap/operations/old-guid/policy.xml"
+        self.add(policy, "<policies />")
+        report = prepare(self.source, self.root / "prepared", self.values)
+        self.assertTrue((self.source / policy).exists())
+        self.assertFalse((self.root / "prepared" / policy).exists())
+        self.assertIn("Deferred unmappable SOAP operation policy: soap/old-guid", report["changes"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -172,6 +172,15 @@ def prepare(source, destination, values):
             write_json(path, data)
             report["changes"].append("Deferred missing B2C OAuth test-console configuration: " + path.parent.name)
 
+    # WSDL imports generate new operation GUIDs; the export contains no GUID-to-operation mapping.
+    for specification in (destination / "apis").glob("*/specification.wsdl"):
+        for policy in specification.parent.glob("operations/*/policy.xml"):
+            report["changes"].append(
+                "Deferred unmappable SOAP operation policy: "
+                + specification.parent.name + "/" + policy.parent.name
+            )
+            policy.unlink()
+
     ordered_backends(destination)
     return report
 
