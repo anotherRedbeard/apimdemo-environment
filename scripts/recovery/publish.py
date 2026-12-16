@@ -125,6 +125,19 @@ def prepare(source, destination, values):
             report["detachedSubscriptions"].append(path.parent.name)
         write_json(path, data)
 
+    for path in (destination / "products").glob("*/productInformation.json"):
+        data = read_json(path)
+        properties = data["properties"]
+        if properties.get("subscriptionsLimit"):
+            count = sum(
+                read_json(subscription)["properties"]["scope"].endswith("/products/" + path.parent.name)
+                for subscription in (destination / "subscriptions").glob("*/subscriptionInformation.json")
+            )
+            if count > properties["subscriptionsLimit"]:
+                properties["subscriptionsLimit"] = count
+                write_json(path, data)
+                report["changes"].append("Temporarily increasing subscription creation limit: " + path.parent.name)
+
     # These overrides contain stale service names in the original environment configuration.
     service_id = (
         f"/subscriptions/{values['AZURE_SUBSCRIPTION_ID']}"
@@ -207,7 +220,20 @@ def main():
                  "--body", "@" + str(path), "-o", "none"],
                 check=True,
             )
-        subprocess.run([str(Path(args.publisher).resolve())], env=environment, check=True)
+        try:
+            subprocess.run([str(Path(args.publisher).resolve())], env=environment, check=True)
+        finally:
+            # Ownerless subscriptions share the per-user creation limit; restore it after the import.
+            for path in (source / "products").glob("*/productInformation.json"):
+                limit = read_json(path)["properties"].get("subscriptionsLimit")
+                prepared = destination / path.relative_to(source)
+                if limit and read_json(prepared)["properties"].get("subscriptionsLimit") != limit:
+                    subprocess.run(
+                        ["az", "rest", "--method", "patch", "--url",
+                         root + "/products/" + path.parent.name + "?api-version=" + environment["ARM_API_VERSION"],
+                         "--body", json.dumps({"properties": {"subscriptionsLimit": limit}}), "-o", "none"],
+                        check=True,
+                    )
 
 
 if __name__ == "__main__":

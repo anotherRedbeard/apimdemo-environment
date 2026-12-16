@@ -42,6 +42,7 @@ resource service 'Microsoft.ApiManagement/service@2024-05-01' = {
     publisherName: orgName
     publisherEmail: adminEmail
     virtualNetworkType: 'None'
+    developerPortalStatus: 'Enabled'
   }
 }
 

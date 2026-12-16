@@ -65,6 +65,17 @@ class PrepareTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "backend pool dependencies"):
             prepare(self.source, self.root / "prepared", self.values)
 
+    def test_handles_duplicate_product_subscriptions_after_detaching_owners(self):
+        product = "products/example/productInformation.json"
+        self.add(product, {"properties": {"subscriptionsLimit": 1}})
+        for name in ("first", "second"):
+            self.add(f"subscriptions/{name}/subscriptionInformation.json", {
+                "properties": {"ownerId": name, "scope": "/products/example", "state": "active"}
+            })
+        prepare(self.source, self.root / "prepared", self.values)
+        self.assertEqual(json.loads((self.root / "prepared" / product).read_text())["properties"]["subscriptionsLimit"], 2)
+        self.assertEqual(json.loads((self.source / product).read_text())["properties"]["subscriptionsLimit"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
