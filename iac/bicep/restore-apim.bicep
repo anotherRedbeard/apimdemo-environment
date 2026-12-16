@@ -74,6 +74,9 @@ resource authorizationServer 'Microsoft.ApiManagement/service/authorizationServe
     clientAuthenticationMethod: [
       'Body'
     ]
+    bearerTokenSendingMethods: [
+      'authorizationHeader'
+    ]
     clientId: clientId
     clientSecret: clientSecret
     clientRegistrationEndpoint: 'https://localhost'
