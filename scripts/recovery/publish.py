@@ -41,6 +41,29 @@ def named_references(text):
     return set(re.findall(r"\{\{([^{}]+)\}\}", text))
 
 
+def ordered_backends(destination):
+    remaining = {
+        path.parent.name: (path, read_json(path))
+        for path in (destination / "backends").glob("*/backendInformation.json")
+    }
+    ordered = []
+    completed = set()
+    while remaining:
+        ready = [
+            name for name, (_, data) in remaining.items()
+            if {
+                service["id"].rsplit("/", 1)[-1]
+                for service in data["properties"].get("pool", {}).get("services", [])
+            } <= completed
+        ]
+        if not ready:
+            raise ValueError("Missing or cyclic backend pool dependencies: " + ", ".join(sorted(remaining)))
+        for name in sorted(ready):
+            ordered.append(remaining.pop(name)[0])
+            completed.add(name)
+    return ordered
+
+
 def prepare(source, destination, values):
     shutil.copytree(source, destination)
     report = {"omittedNamedValues": [], "detachedSubscriptions": [], "changes": []}
@@ -136,6 +159,7 @@ def prepare(source, destination, values):
             write_json(path, data)
             report["changes"].append("Deferred missing B2C OAuth test-console configuration: " + path.parent.name)
 
+    ordered_backends(destination)
     return report
 
 
@@ -169,6 +193,20 @@ def main():
         environment["AZURE_BEARER_TOKEN"] = token
         if os.environ.get("GITHUB_ACTIONS") == "true":
             print("::add-mask::" + token, flush=True)
+        # This APIOps release publishes pools concurrently with their members on an empty service.
+        root = (
+            f"https://management.azure.com/subscriptions/{environment['AZURE_SUBSCRIPTION_ID']}"
+            f"/resourceGroups/{environment['AZURE_RESOURCE_GROUP_NAME']}"
+            f"/providers/Microsoft.ApiManagement/service/{environment['API_MANAGEMENT_SERVICE_NAME']}"
+        )
+        for path in ordered_backends(destination):
+            print("Preparing backend dependency: " + path.parent.name, flush=True)
+            subprocess.run(
+                ["az", "rest", "--method", "put", "--url",
+                 root + "/backends/" + path.parent.name + "?api-version=" + environment["ARM_API_VERSION"],
+                 "--body", "@" + str(path), "-o", "none"],
+                check=True,
+            )
         subprocess.run([str(Path(args.publisher).resolve())], env=environment, check=True)
 
 

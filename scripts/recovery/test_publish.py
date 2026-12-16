@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from publish import prepare
+from publish import ordered_backends, prepare
 
 
 class PrepareTests(unittest.TestCase):
@@ -50,6 +50,20 @@ class PrepareTests(unittest.TestCase):
         self.add(named, {"properties": {"displayName": "vault", "secret": True, "keyVault": reference}})
         prepare(self.source, self.root / "prepared", self.values)
         self.assertEqual(json.loads((self.root / "prepared" / named).read_text())["properties"]["keyVault"], reference)
+
+    def test_orders_backend_pool_members_before_pools(self):
+        self.add("backends/a-pool/backendInformation.json", {
+            "properties": {"pool": {"services": [{"id": "/backends/z-member"}]}}
+        })
+        self.add("backends/z-member/backendInformation.json", {"properties": {"url": "https://example.com"}})
+        self.assertEqual([p.parent.name for p in ordered_backends(self.source)], ["z-member", "a-pool"])
+
+    def test_rejects_missing_backend_pool_members_before_publishing(self):
+        self.add("backends/pool/backendInformation.json", {
+            "properties": {"pool": {"services": [{"id": "/backends/missing"}]}}
+        })
+        with self.assertRaisesRegex(ValueError, "backend pool dependencies"):
+            prepare(self.source, self.root / "prepared", self.values)
 
 
 if __name__ == "__main__":
